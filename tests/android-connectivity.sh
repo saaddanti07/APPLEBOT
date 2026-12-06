@@ -35,7 +35,19 @@ adb shell am force-stop "$package"
 adb shell monkey -p "$package" 1 >/dev/null
 wait_for_state offline
 # Tap Retry while offline: the gate must stay closed.
-adb shell input tap 540 1380 || true
+adb pull /sdcard/applebot-window.xml "$RUNNER_TEMP/applebot-window.xml" >/dev/null
+read -r x y < <(python3 - "$RUNNER_TEMP/applebot-window.xml" <<'PYCODE'
+import re, sys, xml.etree.ElementTree as ET
+for node in ET.parse(sys.argv[1]).iter():
+    if node.get('text') == 'Retry':
+        x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.get('bounds')))
+        print((x1 + x2) // 2, (y1 + y2) // 2)
+        break
+else:
+    sys.exit('Retry button not found')
+PYCODE
+)
+adb shell input tap "$x" "$y"
 wait_for_state offline
 
 adb shell svc wifi enable
@@ -45,4 +57,13 @@ wait_for_state offline
 adb shell svc wifi enable
 wait_for_state online
 
-echo '::notice title=Connectivity test::Offline startup, Wi-Fi recovery, interruption and automatic recovery passed on emulator.'
+# Emulator cellular data is simulated, not a physical mobile carrier.
+adb shell svc wifi disable
+adb shell svc data enable
+wait_for_state online
+adb shell svc data disable
+wait_for_state offline
+adb shell svc data enable
+wait_for_state online
+
+echo '::notice title=Connectivity test::Offline startup, Retry, simulated Wi-Fi and mobile data, interruption and automatic recovery passed on emulator.'

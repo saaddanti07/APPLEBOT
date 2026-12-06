@@ -20,6 +20,15 @@ jobs:
           java-version: '17'
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y imagemagick zip unzip openssl
+      - name: Install required Android SDK packages
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --licenses >/dev/null
+          status=${PIPESTATUS[1]}
+          set -o pipefail
+          test "$status" -eq 0
+          "$sdkmanager" 'platforms;android-34' 'build-tools;34.0.0'
       - name: Prepare original application
         run: |
           base64 --decode apple-bot-source.txt > "$RUNNER_TEMP/source.zip"
