@@ -109,6 +109,23 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Handler;
+import android.os.Looper;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
@@ -123,6 +140,55 @@ import android.widget.Toast;
 
 public class MainActivity extends Activity {
     private WebView webView;
+    private View offlineScreen;
+    private ConnectivityManager connectivity;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService probeExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicLong probeGeneration = new AtomicLong();
+    private boolean resumed;
+    private boolean online;
+    private boolean pageLoaded;
+    private boolean callbackRegistered;
+    private boolean probeInFlight;
+
+    // The platform's validated flag filters captive portals. A separate HTTPS 204
+    // request verifies real reachability on the specific default network as well.
+    private static final String PROBE_URL = "https://connectivitycheck.gstatic.com/generate_204";
+    private static final long CHECK_INTERVAL_MS = 5000;
+
+    private final Runnable periodicCheck = new Runnable() {
+        @Override public void run() {
+            if (!resumed) return;
+            checkConnection();
+            mainHandler.postDelayed(this, CHECK_INTERVAL_MS);
+        }
+    };
+
+    private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) {
+            mainHandler.post(() -> {
+                probeGeneration.incrementAndGet();
+                showOffline();
+                if (resumed) checkConnection();
+            });
+        }
+        @Override public void onLost(Network network) {
+            mainHandler.post(() -> {
+                probeGeneration.incrementAndGet();
+                showOffline();
+                if (resumed) checkConnection();
+            });
+        }
+        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+            mainHandler.post(() -> {
+                if (!isValidated(caps)) {
+                    probeGeneration.incrementAndGet();
+                    showOffline();
+                }
+                if (resumed) checkConnection();
+            });
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -135,13 +201,139 @@ public class MainActivity extends Activity {
         window.setStatusBarColor(Color.parseColor("#04150d"));
         window.setNavigationBarColor(Color.parseColor("#020b07"));
 
-        // Setup WebView
+        FrameLayout root = new FrameLayout(this);
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#04150d"));
-        setContentView(webView);
-
         setupWebView();
-        webView.loadUrl("file:///android_asset/index.html");
+        root.addView(webView, new FrameLayout.LayoutParams(-1, -1));
+        offlineScreen = createOfflineScreen();
+        root.addView(offlineScreen, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+        connectivity = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        showOffline();
+        if (connectivity != null) {
+            try {
+                connectivity.registerDefaultNetworkCallback(networkCallback);
+                callbackRegistered = true;
+            } catch (RuntimeException ignored) {
+                // Polling remains active; never open the application without a successful probe.
+            }
+        }
+    }
+
+    private View createOfflineScreen() {
+        int padding = (int) (28 * getResources().getDisplayMetrics().density);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER);
+        panel.setPadding(padding, padding, padding, padding);
+        panel.setBackgroundColor(Color.parseColor("#04150d"));
+        panel.setClickable(true);
+
+        TextView title = new TextView(this);
+        title.setText("APPLE BOT");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(26);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        panel.addView(title);
+
+        TextView message = new TextView(this);
+        message.setText("Internet connection required. Please connect to the internet to use APPLE BOT.");
+        message.setTextColor(Color.parseColor("#d1fae5"));
+        message.setTextSize(16);
+        message.setGravity(Gravity.CENTER);
+        message.setPadding(0, padding, 0, padding);
+        panel.addView(message);
+
+        Button retry = new Button(this);
+        retry.setText("Retry");
+        retry.setTextColor(Color.WHITE);
+        GradientDrawable buttonBackground = new GradientDrawable();
+        buttonBackground.setColor(Color.parseColor("#059669"));
+        buttonBackground.setCornerRadius(12 * getResources().getDisplayMetrics().density);
+        retry.setBackground(buttonBackground);
+        retry.setPadding(padding, 0, padding, 0);
+        retry.setOnClickListener(v -> checkConnection());
+        panel.addView(retry);
+        return panel;
+    }
+
+    private boolean isValidated(NetworkCapabilities caps) {
+        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    }
+
+    private void showOffline() {
+        online = false;
+        if (webView != null) {
+            webView.setNetworkAvailable(false);
+            webView.onPause();
+            webView.pauseTimers();
+            webView.setVisibility(View.GONE);
+        }
+        if (offlineScreen != null) offlineScreen.setVisibility(View.VISIBLE);
+    }
+
+    private void showOnline() {
+        if (!resumed || webView == null) return;
+        online = true;
+        webView.setNetworkAvailable(true);
+        webView.resumeTimers();
+        webView.onResume();
+        if (!pageLoaded) {
+            pageLoaded = true;
+            webView.loadUrl("file:///android_asset/index.html");
+        }
+        webView.setVisibility(View.VISIBLE);
+        offlineScreen.setVisibility(View.GONE);
+    }
+
+    private void checkConnection() {
+        if (!resumed || connectivity == null || probeExecutor.isShutdown()) return;
+        final Network network = connectivity.getActiveNetwork();
+        if (network == null || !isValidated(connectivity.getNetworkCapabilities(network))) {
+            probeGeneration.incrementAndGet();
+            showOffline();
+            return;
+        }
+        // Do not invalidate an in-flight check on every timer tick: a slow probe
+        // must still be allowed to report failure rather than being starved.
+        if (probeInFlight) return;
+        probeInFlight = true;
+        final long generation = probeGeneration.incrementAndGet();
+        probeExecutor.execute(() -> {
+            boolean reachable = false;
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) network.openConnection(new URL(PROBE_URL));
+                connection.setConnectTimeout(3000);
+                connection.setReadTimeout(3000);
+                connection.setUseCaches(false);
+                connection.setInstanceFollowRedirects(false);
+                reachable = connection.getResponseCode() == 204;
+            } catch (Exception ignored) {
+                // Timeouts, DNS failures, captive portals and TLS errors all fail closed.
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+            final boolean success = reachable;
+            mainHandler.post(() -> {
+                probeInFlight = false;
+                if (!resumed) return;
+                if (generation != probeGeneration.get()) {
+                    checkConnection();
+                    return;
+                }
+                Network current = connectivity.getActiveNetwork();
+                if (success && network.equals(current)
+                        && isValidated(connectivity.getNetworkCapabilities(current))) {
+                    showOnline();
+                } else {
+                    showOffline();
+                }
+            });
+        });
     }
 
     private void setupWebView() {
@@ -203,7 +395,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
+        if (online && webView != null && webView.canGoBack()) {
             webView.goBack();
         } else {
             super.onBackPressed();
@@ -213,17 +405,29 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) webView.onResume();
+        resumed = true;
+        // Revalidate after every return to the foreground, not just the first launch.
+        showOffline();
+        mainHandler.removeCallbacks(periodicCheck);
+        mainHandler.post(periodicCheck);
     }
 
     @Override
     protected void onPause() {
-        if (webView != null) webView.onPause();
+        resumed = false;
+        probeGeneration.incrementAndGet();
+        mainHandler.removeCallbacks(periodicCheck);
+        showOffline();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        resumed = false;
+        probeGeneration.incrementAndGet();
+        mainHandler.removeCallbacksAndMessages(null);
+        if (callbackRegistered) connectivity.unregisterNetworkCallback(networkCallback);
+        probeExecutor.shutdownNow();
         if (webView != null) {
             webView.destroy();
             webView = null;
