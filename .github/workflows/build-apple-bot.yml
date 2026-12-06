@@ -1,0 +1,65 @@
+name: Build APPLE BOT APK
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y imagemagick zip unzip openssl
+          sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+      - name: Decode and extract original application
+        run: |
+          base64 --decode apple-bot-source.txt > "$RUNNER_TEMP/apple-bot-source.zip"
+          unzip -t "$RUNNER_TEMP/apple-bot-source.zip"
+          mkdir -p app
+          unzip -q "$RUNNER_TEMP/apple-bot-source.zip" -d app
+          test -f app/package-lock.json
+          test -f app/src/App.tsx
+          test -f app/public/icon-1024.png
+      - name: Install locked dependencies
+        working-directory: app
+        run: npm ci
+      - name: Build APK
+        working-directory: app
+        run: ../build-apk.sh
+      - name: Verify APK
+        working-directory: app
+        run: |
+          set -euo pipefail
+          apk=APPLE-BOT.apk
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          test -s "$apk"
+          unzip -t "$apk"
+          unzip -l "$apk" | grep -E 'AndroidManifest.xml|classes.dex|assets/index.html'
+          "$tools/zipalign" -c -v 4 "$apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" | tee "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "package: name='com.applebot.app' versionCode='1' versionName='1.0.0'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "sdkVersion:'26'" "$RUNNER_TEMP/apk-badging.txt"
+          sha256sum "$apk"
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: APPLE-BOT-APK
+          path: app/APPLE-BOT.apk
+          if-no-files-found: error
