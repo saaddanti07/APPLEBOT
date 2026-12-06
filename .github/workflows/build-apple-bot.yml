@@ -1,0 +1,81 @@
+name: Build APPLE BOT APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Decode APPLE BOT source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f apple-bot-source.txt
+          base64 --decode apple-bot-source.txt > applebot-source.zip
+          mkdir -p app-source
+          unzip -q -o applebot-source.zip -d app-source
+          test -f app-source/package.json
+          test -f app-source/build-apk.sh
+          echo "Source archive extracted successfully."
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app-source/package-lock.json
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages and image tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          sudo apt-get update
+          sudo apt-get install -y imagemagick zip
+          sudo mkdir -p /opt
+          if [ ! -e /opt/android-sdk ]; then
+            sudo ln -s "$ANDROID_HOME" /opt/android-sdk
+          fi
+          test -x /opt/android-sdk/build-tools/34.0.0/aapt2
+          test -f /opt/android-sdk/platforms/android-34/android.jar
+
+      - name: Build APPLE BOT APK
+        working-directory: app-source
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          chmod +x build-apk.sh
+          bash build-apk.sh
+          test -s APPLE-BOT.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: APPLE-BOT-APK
+          path: app-source/APPLE-BOT.apk
+          if-no-files-found: error
+          retention-days: 14
