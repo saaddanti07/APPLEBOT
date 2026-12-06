@@ -63,7 +63,13 @@ jobs:
           "$tools/aapt" dump badging "$apk" | tee "$RUNNER_TEMP/apk-badging.txt"
           grep -F "package: name='com.applebot.app' versionCode='1' versionName='1.0.0'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "sdkVersion:'26'" "$RUNNER_TEMP/apk-badging.txt"
-          sha256sum "$apk"
+          unzip -p "$apk" assets/index.html > "$RUNNER_TEMP/apk-index.html"
+          cmp dist/index.html "$RUNNER_TEMP/apk-index.html"
+          unzip -p "$apk" assets/icon-1024.png > "$RUNNER_TEMP/apk-icon.png"
+          cmp public/icon-1024.png "$RUNNER_TEMP/apk-icon.png"
+          size=$(stat -c %s "$apk")
+          digest=$(sha256sum "$apk" | cut -d ' ' -f 1)
+          echo "::notice title=Verified APK::filename=$apk bytes=$size sha256=$digest package=com.applebot.app version=1.0.0 minSdk=26"
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
